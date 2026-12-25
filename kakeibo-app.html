@@ -326,6 +326,9 @@
       .ratio-txt { font-size: 12.5px; font-weight: 800; white-space: nowrap; }
       .unsorted-line { margin-top: 6px; font-size: 12.5px; font-weight: 800; color: #a86e0a; }
       .unsorted-banner { background: #fdf3e0; border: 1px solid #ecd9ac; color: #7a5203; font-size: 12.5px; font-weight: 800; border-radius: 10px; padding: 8px 12px; margin-bottom: 10px; }
+      /* 未仕分け0件でも場所を確保する（出入りで下が動かないように）。0件の時は控えめな色にするだけで寸法は同じ */
+      .unsorted-line.zero { color: var(--ink-2); }
+      .unsorted-banner.zero { background: var(--surface); border-color: var(--line); color: var(--ink-2); }
       .card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px; }
       .card-title { font-size: 13px; font-weight: 800; color: var(--ink-2); }
       .icon-btn.edit.on { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -1066,16 +1069,17 @@
           if (pc.budget) brk += ' − 予算枠 ' + fmtYen(pc.framesTotal) + ' − 自由費の消費 ' + fmtYen(pc.freeUsed);
           else brk += ' − 使用済み ' + fmtYen(pc.usedTotal);
           html += '<div class="h-break num">' + brk + '</div>';
-          if (pc.ratio !== null) {
-            var pct = Math.round(pc.ratio * 100);
-            html += '<div class="ratio-row"><div class="ratio-bar"><i style="width:' + Math.min(100, Math.max(0, pct)) + '%"></i></div><div class="ratio-txt num">消費割合 ' + pct + '%</div></div>';
-          }
-          if (pc.budget && pc.unsorted > 0) html += '<div class="unsorted-line">未仕分け ' + pc.unsorted + '件</div>';
+          var pct = pc.ratio !== null ? Math.round(pc.ratio * 100) : null;
+          html += '<div class="ratio-row"><div class="ratio-bar"><i style="width:' + (pct !== null ? Math.min(100, Math.max(0, pct)) : 0) + '%"></i></div><div class="ratio-txt num">消費割合 ' + (pct !== null ? pct + '%' : '―') + '</div></div>';
+          if (pc.budget) html += '<div class="unsorted-line' + (pc.unsorted ? '' : ' zero') + '">未仕分け ' + pc.unsorted + '件</div>';
           html += '<div class="h-cycle">' + fmtDate(pc.start) + ' の給料分 ／ 次回給料日目安 ' + fmtDate(pc.end) + '</div></div>';
         } else {
           html += '<div class="card hero"><div class="h-label">自由なお金</div>' +
             '<div class="h-amount num">―</div>' +
-            '<div class="h-break">給料を登録すると、固定費・貯金・予算枠を差し引いた残りが表示されます。</div></div>';
+            '<div class="h-break">給料を登録すると、固定費・貯金・予算枠を差し引いた残りが表示されます。</div>' +
+            '<div class="ratio-row"><div class="ratio-bar"><i style="width:0%"></i></div><div class="ratio-txt num">消費割合 ―</div></div>';
+          if (pc.budget) html += '<div class="unsorted-line' + (pc.unsorted ? '' : ' zero') + '">未仕分け ' + pc.unsorted + '件</div>';
+          html += '</div>';
         }
         // ---- 今月使った額 ----
         html += '<div class="card"><div class="kv-row"><span class="k">今月使った額</span><span class="v num">' + fmtYen(monthExpenseTotal()) + '</span></div></div>';
@@ -1590,10 +1594,10 @@
           });
         })();
         items.sort(function (a, b) { if (a.date !== b.date) return a.date < b.date ? 1 : -1; return b.ts - a.ts; });
-        if (!items.length) { body.innerHTML = '<div class="empty-note">まだ記録がありません。<br>入力画面から最初の1件を記録してみてください。</div>'; return; }
         var html = "", lastDate = "", curClosed = false;
         var curPc = periodCalc(currentPeriodStart());
-        if (curPc.budget && curPc.unsorted > 0) html += '<div class="unsorted-banner">今期の未仕分け ' + curPc.unsorted + '件</div>';
+        if (curPc.budget) html += '<div class="unsorted-banner' + (curPc.unsorted ? '' : ' zero') + '">今期の未仕分け ' + curPc.unsorted + '件</div>';
+        if (!items.length) { body.innerHTML = html + '<div class="empty-note">まだ記録がありません。<br>入力画面から最初の1件を記録してみてください。</div>'; return; }
         items.forEach(function (it) {
           if (it.date !== lastDate) {
             if (lastDate) { if (!curClosed) html += '</div>'; html += '</div>'; }
