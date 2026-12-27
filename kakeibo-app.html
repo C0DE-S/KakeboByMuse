@@ -107,6 +107,20 @@
       .method-btn .mkind { display: block; width: 100%; min-width: 0; font-size: 9.5px; color: var(--ink-2); line-height: 1.3; white-space: nowrap; overflow: hidden; }
       .method-btn.sel { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
       .method-btn.sel .mkind { color: var(--accent-ink); opacity: .75; }
+      /* 支払い方法が1行分（3件以下）の時は、ボタンが画面いっぱいに伸びないよう高さを固定する。
+         2行以上（4件〜）は従来どおり余りを吸収して伸びる。入力画面・記録修正シート共通 */
+      .methods.few { flex: 0 0 auto; grid-auto-rows: 96px; }
+      .edit-form > .methods.few { flex: 1 1 auto; grid-auto-rows: 96px; align-content: start; }
+      /* 初期状態（1件）の空きに置く次の行動。表示の出入りでチャージ・金額・テンキー・記録ボタンは動かない
+         （上ゾーンが余りを吸収し、下のひとかたまりは下側に固定されるため） */
+      .method-guide {
+        margin-top: 8px; width: 100%; min-height: var(--btn-min); flex-shrink: 0;
+        background: var(--surface); border: 1.5px dashed var(--line); border-radius: 11px;
+        color: var(--ink-2); font-size: 13.5px; font-weight: 700; padding: 10px;
+      }
+      .method-guide[hidden] { display: none; }
+      /* 金額入力の理由表示。最初から1行分の場所を確保し、文字の出入りで下の要素が動かないようにする */
+      .fld-hint { min-height: 18px; margin-top: 4px; font-size: 12px; line-height: 18px; font-weight: 700; color: var(--danger); }
 
       .amount-wrap { margin: 6px 2px 4px; display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; flex-shrink: 0; }
       .amount-display { font-size: 34px; font-weight: 900; letter-spacing: .5px; line-height: 1.1; text-align: right; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
@@ -157,6 +171,7 @@
         .amount-wrap { margin-top: 4px; margin-bottom: 2px; }
         .amount-display { font-size: 29px; }
         .keypad { gap: 5px; margin-top: 6px; height: calc(52px * 4 + 15px); }
+        .methods.few, .edit-form > .methods.few { grid-auto-rows: 72px; }
         .keypad button { font-size: 19px; }
         .record-btn { margin-top: 6px; }
       }
@@ -416,6 +431,7 @@
             <div class="methods-zone">
               <div class="sec-label">支払い方法</div>
               <div class="methods" id="methods"></div>
+              <button type="button" class="method-guide" id="methodGuide" hidden>＋ 支払い方法を追加する</button>
             </div>
 
             <div class="charge-tile off" id="chargeRow">
@@ -465,7 +481,8 @@
           <div class="card">
             <div class="fld" style="margin-bottom:9px">
               <label for="baseSavings">毎月の貯金額（基本）</label>
-              <input type="number" id="baseSavings" inputmode="numeric" min="0" placeholder="0" />
+              <input type="number" id="baseSavings" inputmode="numeric" min="0" max="9999999" placeholder="0" />
+              <div class="fld-hint" id="baseSavingsHint" aria-live="polite"></div>
             </div>
             <div class="fld" style="margin-bottom:9px">
               <label for="paydaySel">給料日</label>
@@ -483,7 +500,7 @@
                 <div class="fld"><label for="fxMethod">支払い方法</label><select id="fxMethod"></select></div>
                 <div class="fld"><label for="fxDay">請求日</label><select id="fxDay"></select></div>
               </div>
-              <div class="fld"><label for="fxAmount">金額</label><input type="number" id="fxAmount" inputmode="numeric" min="0" placeholder="0" /></div>
+              <div class="fld"><label for="fxAmount">金額</label><input type="number" id="fxAmount" inputmode="numeric" min="0" max="9999999" placeholder="0" /><div class="fld-hint" id="fxAmountHint" aria-live="polite"></div></div>
               <button class="primary-btn" id="addFixed" type="button" style="margin-bottom:2px">固定費を追加</button>
             </div>
           </details>
@@ -614,7 +631,26 @@
       function lastDay(y, m) { return new Date(y, m + 1, 0).getDate(); }
       var WD = ["日", "月", "火", "水", "木", "金", "土"];
       function fmtDate(s) { var d = parseDate(s); return (d.getMonth() + 1) + "月" + d.getDate() + "日（" + WD[d.getDay()] + "）"; }
-      function fmtYen(n) { return "¥" + Math.round(n).toLocaleString("ja-JP"); }
+      // 金額の上限は全入力で共通（テンキーの7桁＝9,999,999円と統一）
+      var AMOUNT_MAX = 9999999;
+      // マイナスは「−¥10,000」の形に統一する（符号付き表示 fmtSignedYen と同じ作法）。
+      // 色は呼び出し側の .neg（赤）／符号なし・0は黒、プラス表記は緑、という既存ルールのまま
+      function fmtYen(n) { var v = Math.round(n); return v < 0 ? "−¥" + Math.abs(v).toLocaleString("ja-JP") : "¥" + v.toLocaleString("ja-JP"); }
+      // OSキーボードで入れる金額欄（設定・貯蓄）の入力チェック。空欄は未入力として扱い、理由は出さない。
+      // 負数・上限超え・小数や指数表記は理由を返し、保存ボタン側を押せなくする（無言で丸めたり捨てたりしない）
+      function amountInputState(raw, min) {
+        var t = String(raw == null ? "" : raw).trim();
+        if (t === "") return { empty: true, ok: min <= 0, value: 0, msg: "" };
+        if (!/^[+-]?\d+$/.test(t)) return { empty: false, ok: false, value: 0, msg: "金額は整数で入力してください" };
+        var v = parseInt(t, 10);
+        if (v < min) return { empty: false, ok: false, value: v, msg: "金額は" + min.toLocaleString("ja-JP") + "円以上で入力してください" };
+        if (v > AMOUNT_MAX) return { empty: false, ok: false, value: v, msg: "金額は" + AMOUNT_MAX.toLocaleString("ja-JP") + "円以下で入力してください" };
+        return { empty: false, ok: true, value: v, msg: "" };
+      }
+      function setAmountHint(id, msg) { var el = document.getElementById(id); if (el) el.textContent = msg || ""; }
+      // テンキー欄の初期値。既存データが負数なら空欄から入れ直してもらう（負数のまま再保存しない）。
+      // 上限超えの既存値はそのまま表示し、勝手に切り下げない
+      function amtInitStr(v) { v = +v || 0; return v > 0 ? String(Math.round(v)) : ""; }
       function paydayOf(y, m) { // 給料日（設定として端末内に保存した日・土日は前倒し）。未設定なら月の初め
         var day = state.paydayDay;
         if (!day) return new Date(y, m, 1);
@@ -889,6 +925,7 @@
           '<button type="button" data-k="7">7</button><button type="button" data-k="8">8</button><button type="button" data-k="9">9</button>' +
           '<button type="button" data-k="00" class="fn">00</button><button type="button" data-k="0">0</button><button type="button" data-k="bs" class="fn">⌫</button></div>';
       }
+      // テンキーは7桁まで＝上限 AMOUNT_MAX（9,999,999円）。設定側の金額欄も同じ上限に揃える
       function keypadPress(str, k) {
         if (k === "bs") str = str.slice(0, -1);
         else if (k === "00") { if (str) str += "00"; }
@@ -1002,6 +1039,9 @@
         });
         if (!methodById(selMethod) && state.methods.length) selMethod = state.methods[0].id;
         methodsEl.style.gridTemplateColumns = state.methods.length === 1 ? "minmax(0, 1fr)" : state.methods.length === 2 ? "repeat(2, minmax(0, 1fr))" : "";
+        methodsEl.classList.toggle("few", state.methods.length <= 3);
+        var guide = document.getElementById("methodGuide");
+        if (guide) guide.hidden = state.methods.length !== 1;
         scheduleNameFit(methodsEl);
       }
       function renderDests() {
@@ -1035,6 +1075,11 @@
         validate();
       }
       document.getElementById("chargeToggle").addEventListener("click", function () { setType(selType === "charge" ? "expense" : "charge"); });
+      document.getElementById("methodGuide").addEventListener("click", function () {
+        switchView("settings");
+        var fold = document.getElementById("methodFold");
+        if (fold) { fold.open = true; fold.scrollIntoView({ block: "start" }); }
+      });
       bindKeypad(document.getElementById("keypad"), function (k) { amountStr = keypadPress(amountStr, k); renderAmount(); validate(); });
       document.getElementById("clearBtn").addEventListener("click", function () { amountStr = ""; renderAmount(); validate(); });
       recordBtn.addEventListener("click", function () {
@@ -1065,7 +1110,7 @@
             '<div class="h-amount num' + (pc.free < 0 ? " neg" : "") + '">' + fmtYen(pc.free) + '</div>';
           var brk = '給料 ' + fmtYen(pc.salaryAmt);
           if (pc.wd > 0) brk += ' ＋ 引落 ' + fmtYen(pc.wd);
-          brk += ' − 固定費 ' + fmtYen(pc.fixed) + ' − 貯金 ' + fmtYen(pc.savPortion);
+          brk += ' − 固定費 ' + fmtYen(Math.abs(pc.fixed)) + ' − 貯金 ' + fmtYen(Math.abs(pc.savPortion));
           if (pc.budget) brk += ' − 予算枠 ' + fmtYen(pc.framesTotal) + ' − 自由費の消費 ' + fmtYen(pc.freeUsed);
           else brk += ' − 使用済み ' + fmtYen(pc.usedTotal);
           html += '<div class="h-break num">' + brk + '</div>';
@@ -1147,7 +1192,7 @@
         adjRender();
       }
       function openSalarySheet() {
-        var strs = { amount: "", savings: state.baseSavings ? String(state.baseSavings) : "" };
+        var strs = { amount: "", savings: amtInitStr(state.baseSavings) };
         var active = "amount";
         openSheet('<h3>給料を登録</h3>' +
           '<div class="fld"><label for="salDate">給料日</label><input type="date" id="salDate" value="' + todayStr() + '" /></div>' +
@@ -1234,8 +1279,8 @@
           var h = '<div class="card" style="box-shadow:none;margin-bottom:10px">';
           h += '<div class="kv-row"><span class="k">給与</span><span class="v num">' + (pc.sal ? fmtYen(pc.salaryAmt) : "未登録") + '</span></div>';
           if (pc.wd > 0) h += '<div class="kv-row"><span class="k">貯蓄からの引落</span><span class="v num pos">+' + fmtYen(pc.wd) + '</span></div>';
-          h += '<div class="kv-row"><span class="k">固定費</span><span class="v num neg">−' + fmtYen(pc.fixed) + '</span></div>';
-          h += '<div class="kv-row"><span class="k">貯金分' + (pc.savProvisional ? '（仮）' : '') + '</span><span class="v num neg">−' + fmtYen(pc.savPortion) + '</span></div>';
+          h += '<div class="kv-row"><span class="k">固定費</span><span class="v num neg">−' + fmtYen(Math.abs(pc.fixed)) + '</span></div>';
+          h += '<div class="kv-row"><span class="k">貯金分' + (pc.savProvisional ? '（仮）' : '') + '</span><span class="v num neg">−' + fmtYen(Math.abs(pc.savPortion)) + '</span></div>';
           h += '</div><div id="bgFrames">';
           bgUsed = [];
           workFrames.forEach(function (f, i) {
@@ -1433,6 +1478,9 @@
       function fmtBarVal(v) {
         if (v === 0) return "¥0";
         var sign = v < 0 ? "−" : "+", a = Math.abs(v);
+        // 既存データに上限超えの金額があっても読める桁で出す（万→億→兆）
+        if (a >= 1000000000000) return sign + (Math.round(a / 100000000000) / 10) + "兆";
+        if (a >= 100000000) return sign + (Math.round(a / 10000000) / 10) + "億";
         if (a >= 10000) return sign + (Math.round(a / 1000) / 10) + "万";
         return sign + "¥" + a.toLocaleString("ja-JP");
       }
@@ -1454,12 +1502,13 @@
         if (savOpen) {
           var dests = state.methods.filter(function (m) { return m.kind === "cash" || m.kind === "emoney"; });
           h += '<div class="sav-body">' +
-            '<div class="fld"><label for="savGoal">目標額</label><input type="number" id="savGoal" inputmode="numeric" min="0" placeholder="0" value="' + (goal || "") + '" /></div>' +
+            '<div class="fld"><label for="savGoal">目標額</label><input type="number" id="savGoal" inputmode="numeric" min="0" max="9999999" placeholder="0" value="' + (goal || "") + '" /><div class="fld-hint" id="savGoalHint" aria-live="polite"></div></div>' +
             '<button type="button" class="ghost-btn" id="savGoalSave">目標を保存する</button>' +
             '<div class="sav-sec">貯蓄からの引落</div>' +
-            '<div class="fld-row"><div class="fld"><label for="wdAmount">金額</label><input type="number" id="wdAmount" inputmode="numeric" min="0" placeholder="0" /></div>' +
+            '<div class="fld-row"><div class="fld"><label for="wdAmount">金額</label><input type="number" id="wdAmount" inputmode="numeric" min="0" max="9999999" placeholder="0" /></div>' +
             '<div class="fld"><label for="wdDest">引落先</label><select id="wdDest">' +
             dests.map(function (m) { return '<option value="' + m.id + '">' + esc(m.name) + '</option>'; }).join("") + '</select></div></div>' +
+            '<div class="fld-hint" id="wdAmountHint" aria-live="polite" style="margin:-7px 0 4px"></div>' +
             '<button type="button" class="primary-btn" id="wdBtn">引き落とす</button>' +
             '<button type="button" class="ghost-btn" id="savAdjustBtn" style="margin-bottom:0">貯蓄の残高を合わせる</button>' +
             '</div>';
@@ -1472,20 +1521,35 @@
         var eye = document.getElementById("savEye");
         if (eye) eye.addEventListener("click", function () { state.hideSavings = !state.hideSavings; save(); renderBalance(); });
         if (!savOpen) return;
-        document.getElementById("savGoalSave").addEventListener("click", function () {
-          var v = parseInt(document.getElementById("savGoal").value, 10);
-          state.savingsGoal = isNaN(v) || v <= 0 ? null : v;
+        var savGoalSaveBtn = document.getElementById("savGoalSave");
+        function savGoalValidate() {
+          var st = amountInputState(document.getElementById("savGoal").value, 0);
+          setAmountHint("savGoalHint", st.msg);
+          savGoalSaveBtn.disabled = !st.ok;
+          return st;
+        }
+        document.getElementById("savGoal").addEventListener("input", savGoalValidate);
+        savGoalValidate();
+        savGoalSaveBtn.addEventListener("click", function () {
+          var st = savGoalValidate();
+          if (!st.ok) return;
+          state.savingsGoal = st.value <= 0 ? null : st.value;
           save(); renderBalance(); toast(state.savingsGoal ? "目標額を保存した" : "目標額を消した");
         });
         var wdBtnEl = document.getElementById("wdBtn");
-        function wdValidate() { wdBtnEl.disabled = !(parseInt(document.getElementById("wdAmount").value, 10) > 0) || !methodById(document.getElementById("wdDest").value); }
+        function wdValidate() {
+          var st = amountInputState(document.getElementById("wdAmount").value, 1);
+          setAmountHint("wdAmountHint", st.msg);
+          wdBtnEl.disabled = !st.ok || st.empty || !methodById(document.getElementById("wdDest").value);
+        }
         document.getElementById("wdAmount").addEventListener("input", wdValidate);
         document.getElementById("wdDest").addEventListener("change", wdValidate);
         wdValidate();
         wdBtnEl.addEventListener("click", function () {
-          var v = parseInt(document.getElementById("wdAmount").value, 10);
+          var wst = amountInputState(document.getElementById("wdAmount").value, 1);
+          var v = wst.value;
           var dest = methodById(document.getElementById("wdDest").value);
-          if (!v || v <= 0) return;
+          if (!wst.ok || wst.empty || !v || v <= 0) return;
           if (!dest) return;
           if (v > savingsTotal()) { toast("貯蓄残高が足りないよ"); return; }
           state.records.push({ id: uid(), ts: Date.now(), date: todayStr(), type: "withdraw", methodId: dest.id, methodName: dest.name, amount: v });
@@ -1521,11 +1585,14 @@
         var slot = plotW / disp.length, bw = Math.min(42, slot * 0.58);
         disp.forEach(function (c, i) {
           var cx = left + slot * i + slot / 2, net = c.net;
-          var y1 = net >= 0 ? Y(net) : zeroY, y2 = net >= 0 ? zeroY : Y(net);
+          // スケール（−10万〜+30万）を超える既存データでも棒がグラフ外へはみ出さないよう描画位置だけ丸める（金額表示は実額）
+          var netY = Y(Math.max(MINV, Math.min(MAXV, net)));
+          var y1 = net >= 0 ? netY : zeroY, y2 = net >= 0 ? zeroY : netY;
           var h = Math.max(y2 - y1, net === 0 ? 0 : 2);
           svg += '<rect x="' + (cx - bw / 2) + '" y="' + y1 + '" width="' + bw + '" height="' + h + '" rx="3" fill="' + (net < 0 ? "var(--danger)" : "var(--accent)") + '"/>';
-          var vy = net >= 0 ? y1 - 6 : y2 + 14;
-          svg += '<text class="bval' + (net > 0 ? " pos" : net < 0 ? " neg" : "") + '" x="' + cx + '" y="' + vy + '">' + fmtBarVal(net) + '</text>';
+          // 下限を超えた棒はラベルを棒の中（白文字）に入れ、日付ラベルと重ねない
+          var vy = net >= 0 ? y1 - 6 : (net < MINV ? y2 - 6 : y2 + 14);
+          svg += '<text class="bval' + (net > 0 ? " pos" : net < 0 ? " neg" : "") + '"' + (net < MINV ? ' style="fill:#fff"' : "") + ' x="' + cx + '" y="' + vy + '">' + fmtBarVal(net) + '</text>';
           var d = parseDate(c.start);
           svg += '<text class="xlab' + (c.projected ? " proj" : "") + '" x="' + cx + '" y="' + (H - 16) + '">' + (d.getMonth() + 1) + "/" + d.getDate() + '</text>';
           if (c.projected) svg += '<text class="xlab proj" x="' + cx + '" y="' + (H - 4) + '">予定</text>';
@@ -1614,7 +1681,7 @@
             html += '<div class="hist-item fixed-item"><div class="hist-main"><div class="left">' +
               '<div class="what">' + esc(f.name || "固定費") + ' <span class="badge fixed">固定費</span></div>' +
               '<div class="when">' + fsub + '</div></div>' +
-              '<div class="amt num neg">−' + fmtYen(+f.amount || 0) + '</div></div></div>';
+              '<div class="amt num neg">−' + fmtYen(Math.abs(+f.amount || 0)) + '</div></div></div>';
           } else if (it.kind === "sal") {
             html += '<div class="hist-item" data-sal="' + it.sal.id + '"><div class="hist-main"><div class="left">' +
               '<div class="what">給料 <span class="badge salary">収入</span></div>' +
@@ -1632,7 +1699,7 @@
               html += '<div class="hist-item" data-rec="' + r.id + '"><div class="hist-main"><div class="left">' +
                 '<div class="what"><span class="method-note">' + esc(r.methodName) + '</span> <span class="badge expense">支出</span></div>' +
                 '<select class="frame-sel" data-frame-for="' + r.id + '" aria-label="予算枠">' + opts + '</select>' + noteHtml(r) + '</div>' +
-                '<div class="amt num neg">−' + fmtYen(r.amount) + '</div></div>' +
+                '<div class="amt num neg">−' + fmtYen(Math.abs(r.amount)) + '</div></div>' +
                 histActionsHtml("rec", r.id) + '</div>';
             } else if (r.type === "withdraw") {
               html += '<div class="hist-item" data-rec="' + r.id + '"><div class="hist-main"><div class="left">' +
@@ -1697,7 +1764,7 @@
         } else if (obj.type === "expense") {
           row("種別", "支出");
           row("支払い方法", esc(obj.methodName));
-          row("金額", "−" + fmtYen(obj.amount), " neg");
+          row("金額", "−" + fmtYen(Math.abs(obj.amount)), " neg");
         } else if (obj.type === "charge") {
           row("種別", "チャージ");
           row("支払い方法", esc(obj.methodName));
@@ -1764,7 +1831,7 @@
         else openEditRecord(obj);
       }
       function openEditSalary(sal) {
-        var strs = { amount: sal.amount ? String(sal.amount) : "", savings: +sal.savings ? String(+sal.savings) : "" };
+        var strs = { amount: sal.amount ? String(sal.amount) : "", savings: amtInitStr(sal.savings) };
         var active = "amount";
         openSheet('<h3>給料を修正</h3>' +
           '<div class="fld"><label for="eSalDate">給料日</label><input type="date" id="eSalDate" /></div>' +
@@ -1899,6 +1966,7 @@
             eMethodsEl.appendChild(methodBtnEl(m, eMethod, function (id) { eMethod = id; eRenderMethods(); eRenderDests(); eValidate(); }));
           });
           eMethodsEl.style.gridTemplateColumns = state.methods.length === 1 ? "minmax(0, 1fr)" : state.methods.length === 2 ? "repeat(2, minmax(0, 1fr))" : "";
+          eMethodsEl.classList.toggle("few", state.methods.length <= 3);
           scheduleNameFit(eMethodsEl);
         }
         function eRenderDests() {
@@ -1952,7 +2020,7 @@
           '<div class="del-detail">' +
           '<div class="kv-row"><span class="k">名前</span><span class="v">' + esc(f.name) + '</span></div>' +
           '<div class="kv-row"><span class="k">支払い方法</span><span class="v">' + esc(m ? m.name : "") + '</span></div>' +
-          '<div class="kv-row"><span class="k">金額</span><span class="v num neg">−' + fmtYen(f.amount) + '</span></div>' +
+          '<div class="kv-row"><span class="k">金額</span><span class="v num neg">−' + fmtYen(Math.abs(f.amount)) + '</span></div>' +
           '<div class="kv-row"><span class="k">請求日</span><span class="v">毎月' + f.billDay + '日</span></div>' +
           '</div>' +
           '<div class="row-btns"><button type="button" class="danger-ok" id="dfxYes">はい</button><button type="button" class="cancel" id="dfxNo">いいえ</button></div>');
@@ -1981,7 +2049,7 @@
         mSel.innerHTML = state.methods.map(function (m) { return '<option value="' + m.id + '">' + esc(m.name) + '</option>'; }).join("");
         if (methodById(f.methodId)) mSel.value = f.methodId;
         document.getElementById("efxDay").innerHTML = dayOptions(f.billDay, false);
-        var efxStr = f.amount ? String(f.amount) : "";
+        var efxStr = amtInitStr(f.amount);
         var efxValEl = document.getElementById("efxVal"), efxOk = document.getElementById("efxOk"), efxNameEl = document.getElementById("efxName");
         function efxRender() { renderAmtField(efxValEl, efxStr); efxOk.disabled = !(efxNameEl.value.trim() && parseInt(efxStr, 10) > 0); }
         bindKeypad(document.getElementById("efxPad"), function (k) { efxStr = keypadPress(efxStr, k); efxRender(); });
@@ -2069,6 +2137,8 @@
       }
       function fillSettings() {
         document.getElementById("baseSavings").value = state.baseSavings || "";
+        baseSavingsValidate();
+        fxValidate();
         var ph = '<option value=""' + (!state.paydayDay ? " selected" : "") + ">未設定（月の初めで区切る）</option>";
         for (var pd = 1; pd <= 31; pd++) ph += '<option value="' + pd + '"' + (state.paydayDay === pd ? " selected" : "") + ">" + pd + "日</option>";
         document.getElementById("paydaySel").innerHTML = ph;
@@ -2116,28 +2186,40 @@
       document.getElementById("mtKind").addEventListener("change", function () {
         document.getElementById("mtCardRow").style.display = this.value === "card" ? "" : "none";
       });
+      function baseSavingsValidate() {
+        var st = amountInputState(document.getElementById("baseSavings").value, 0);
+        setAmountHint("baseSavingsHint", st.msg);
+        document.getElementById("saveBaseSavings").disabled = !st.ok;
+        return st;
+      }
+      document.getElementById("baseSavings").addEventListener("input", baseSavingsValidate);
       document.getElementById("saveBaseSavings").addEventListener("click", function () {
-        var v = parseInt(document.getElementById("baseSavings").value, 10);
-        state.baseSavings = isNaN(v) || v < 0 ? 0 : v;
+        var st = baseSavingsValidate();
+        if (!st.ok) return;
+        state.baseSavings = st.value;
         var pv = document.getElementById("paydaySel").value;
         state.paydayDay = pv === "" ? null : +pv;
         save(); toast("保存した");
       });
-      (function () {
-        var fxBtn = document.getElementById("addFixed");
-        function fxValidate() { fxBtn.disabled = !(document.getElementById("fxName").value.trim() && parseInt(document.getElementById("fxAmount").value, 10) > 0); }
-        document.getElementById("fxName").addEventListener("input", fxValidate);
-        document.getElementById("fxAmount").addEventListener("input", fxValidate);
-        fxValidate();
-      })();
+      function fxValidate() {
+        var st = amountInputState(document.getElementById("fxAmount").value, 1);
+        setAmountHint("fxAmountHint", st.msg);
+        document.getElementById("addFixed").disabled = !(document.getElementById("fxName").value.trim() && st.ok && !st.empty);
+        return st;
+      }
+      document.getElementById("fxName").addEventListener("input", fxValidate);
+      document.getElementById("fxAmount").addEventListener("input", fxValidate);
+      baseSavingsValidate();
+      fxValidate();
       document.getElementById("addFixed").addEventListener("click", function () {
         var name = document.getElementById("fxName").value.trim();
-        var amount = parseInt(document.getElementById("fxAmount").value, 10);
+        var st = fxValidate();
+        var amount = st.value;
         if (!name) return;
-        if (!amount || amount <= 0) return;
+        if (!st.ok || st.empty || !amount || amount <= 0) return;
         state.fixedCosts.push({ id: uid(), name: name, methodId: document.getElementById("fxMethod").value, amount: amount, billDay: +document.getElementById("fxDay").value, since: todayStr().slice(0, 7) });
         save(); document.getElementById("fxName").value = ""; document.getElementById("fxAmount").value = "";
-        document.getElementById("addFixed").disabled = true;
+        fxValidate();
         fillSettings(); toast("固定費を追加した");
       });
       (function () {
